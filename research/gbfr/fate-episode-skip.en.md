@@ -1,39 +1,84 @@
 # Fate Episode Skip conditions
 
-[한국어](fate-episode-skip.md) · [Research overview](README.en.md)
+[한국어](fate-episode-skip.md)
 
-This note describes two conditions that restrict skipping previously unseen Fate Episode dialogue in the supported build, and how the mod changes their results under specific conditions. It is not a specification of every event or condition in the game. Static findings, runtime observations, and implementation policies are distinguished below; see the [overview](README.en.md) for the build identification and evidence categories.
+The Skip prompt and confirmation entry use different condition identifiers before and after a Fate Episode battle. During post-battle dialogue, an episode can remain incomplete even when the `0x02` flag used by the earlier dialogue path is already set. The playback phase, condition state and inversion, and progress record must be interpreted together.
 
-## Target and environment
+## Target and observation method
 
-- Windows x64 `granblue_fantasy_relink.exe`, PE file version `2.0.6`, SHA-256 `4b3ace0fd03df5d3d08c6453e12df2279c6259abf7d2fb3622921fcbea775145`.
-- The evaluation function is at RVA `0x1D53970`. Addresses and offsets below apply to this build only. An RVA is relative to the actual module load base, not a fixed absolute address.
-- The findings use static analysis and limited runtime observations. Names describe roles inferred during analysis and are not claimed to be official symbols.
+- Windows x64 `granblue_fantasy_relink.exe`, PE file version `2.0.6`.
+- Executable SHA-256: `4b3ace0fd03df5d3d08c6453e12df2279c6259abf7d2fb3622921fcbea775145`.
+- Static analysis connects condition objects and branches; runtime observation relates their return values to changes in progress records. Structure and function names describe analytical roles rather than official symbols.
+- The RVAs below are relative to the module load base and apply to this build.
 
-## Observed conditions and existing flow
+## Dialogue phases and condition identifiers
 
-**Runtime observation:** Condition identifier `0x4EA41E80` is associated with the Skip prompt, while `0x635542C2` is associated with entering the confirmation dialog after input. These are identifiers for conditions, not addresses. Canceling, reopening, and confirming use the existing game flow.
+**Static analysis and runtime observation:** The existing unread and pre-battle dialogue path uses playback phase `1` and condition state `0`. Post-battle book and illustration dialogue uses playback phase `2` and condition state `1`. Playback phase and condition state are separate fields.
 
-**Implementation policy:** The mod hooks the evaluation function at its entry and calls the original function first. For a target condition, it changes the original result from `3` to `2` only when the other checks also pass. It does not directly write completion flags or call reward functions. Other condition results and the existing confirmation and completion flow remain with the game. The meanings of `2` and `3` are not assumed to be a universal contract for all conditions.
+| Dialogue path | Role | Condition identifier | state | invert |
+|---|---|---|---:|---:|
+| Existing dialogue | Skip prompt | `0x4EA41E80` | 0 | 0 |
+| Existing dialogue | Confirmation entry | `0x635542C2` | 0 | 0 |
+| Post-battle dialogue | Skip prompt allow branch | `0x241B3591` | 1 | 0 |
+| Post-battle dialogue | Complementary prompt branch | `0x6A6E5D87` | 1 | 1 |
+| Post-battle dialogue | Confirmation allow branch | `0x3F680589` | 1 | 0 |
+| Post-battle dialogue | Complementary input branch | `0x37DA5A3E` | 1 | 1 |
 
-## Conditions for overriding the result
+The post-battle prompt identifiers form complementary branches in the static graph. The input conditions `0x37DA5A3E` and `0x3F680589` were observed executing. Handling the complementary branch preserves a consistent relationship with the allow branch. Condition identifiers are not addresses.
 
-**Implementation policy:** The hook must be enabled and the condition object's vtable must match the target type. The identifier must be one of the two values above, and the object's state and invert fields must both be `0`. A progress record matching a valid current Fate ID must exist; the mod treats it as unread only when the record's `0x02` flag bit is clear. It returns `2` only when the original result was `3`; if any check fails, it keeps the original result.
+## Raw return values and inversion
 
-The target vtable is at RVA `0x5901748` and the progress manager pointer at RVA `0x7C21C58`. In this path, the manager field at `+0x1B38` must be `1`, and the current Fate ID is read at `+0x1B30`. The lookup follows buckets and linked nodes, is limited to 256 nodes, and checks the record ID again. These are the mod's read and rejection policies, not guarantees that every game data lifetime or memory access is safe.
+**Static analysis:** The condition evaluator is at RVA `0x1D53970`; return-value normalization is at RVA `0x1F12970`. In this path, normalization exchanges results `2` and `3` when the condition object's invert field is `1`.
 
-## Build checks and lifetime
+| invert | Raw evaluator change | Change after normalization |
+|---:|---|---|
+| 0 | `3 → 2` | `3 → 2` |
+| 1 | `3 → 2` | `2 → 3` |
 
-**Implementation policy:** The mod checks the executable SHA-256 and module bounds, then compares the first seven bytes of the evaluation function with `56 57 53 48 83 EC 30`. If a check fails or the hook controller is unavailable, it does not install the hook. A short matching byte sequence alone does not guarantee the same meaning in another build.
+Changing raw `3` to `2` for both the positive and complementary conditions therefore produces complementary normalized results. This interpretation applies to the identified condition path, rather than establishing a contract for every condition in the game.
 
-Suspending the mod disables the result override and leaves the original result in place. This does not imply that a button already on screen is immediately rebuilt. Complete module unloading while the game is running is unsupported so that the managed callback remains alive.
+## Progress manager and records
 
-## Verification and limitations
+**Static structure and implementation:** The target condition vtable is at RVA `0x5901748`; the progress manager pointer is at RVA `0x7C21C58`.
 
-**In-game observation:** Tests recorded for 0.1.0 covered first-time skips in Ferry's prologue and first episode, canceling and reopening the confirmation dialog, completion and unlocking the next episode, and progress after restarting. No additional reward notification appeared when replaying a completed episode, but exact changes in currency and stats were not measured. Release records state that all 17 compiled method and constructor IL bodies in 1.0.0 match those in the tested 0.1.0. Later 1.0.0 logs show loading and both conditions being allowed, but do not include the DLL hash used at the time or completion and reward results.
+| Location | Role |
+|---|---|
+| Manager `+0x1B30` | Current Fate ID |
+| Manager `+0x1B38` | Current playback phase |
+| Manager `+0x1AE0` | Progress-map sentinel |
+| Manager `+0x1AF0` | Bucket-array pointer |
+| Manager `+0x1B08` | Bucket-selection mask |
+| Node `+0x08` | Next-node pointer |
+| Node `+0x10` | Fate ID key |
+| Node `+0x18` | Record pointer |
+| Record `+0x00` | Fate ID |
+| Record `+0x04` | Progress flags |
 
-**Unverified:** These detailed samples do not establish behavior for every episode or reward. Battles and post-battle dialogue are outside the released mod's skip scope. Detailed in-game suspend and resume behavior was also outside the tests above.
+The bucket is selected by `(Fate ID & mask) × 0x10`. Traversal starts at the bucket's `+0x08` pointer and uses `+0x00` as its final node. The implementation limits traversal to 256 nodes and compares the node key with the record ID. It rejects an override when the manager pointer, current ID, playback phase, or record values change.
 
-## Rechecking after an update
+## Post-battle progress flags
 
-Recheck the executable hash and module bounds, instruction boundaries and original code at the evaluation function, both conditions and result values, and the progress manager and record layouts. Then check representative unread and completed episodes, canceling and confirming the dialog, completion, and progress after a restart. Passing the build checks alone does not establish that condition meanings or object lifetimes are unchanged.
+**Runtime observation:** In incomplete post-battle dialogue, playback phase was `2` and progress flags were `0x16`. Opening and canceling the confirmation dialog left `0x16` unchanged. Completing the dialogue through the game's existing skip-confirmation path changed it to `0x1E`. Completion persisted after restarting the game.
+
+In `0x16`, bit `0x02` is already set while bit `0x08` is clear. The observed completion transition adds bit `0x08`. The condition-state `1` evaluator also checks that bit. Applying the earlier unread policy using only `0x02` consequently excludes this incomplete post-battle state.
+
+## Mod override conditions
+
+**Implementation policy:** The mod calls the original raw evaluator first. It returns `2` only when the original result is `3` and one of these combinations holds:
+
+- Existing dialogue: playback phase `1`, state `0`, invert `0`, either existing identifier, and `(flags & 0x02) == 0`.
+- Post-battle dialogue: playback phase `2`, state `1`, one of the four identified conditions with its matching invert value, and `(flags & 0x0A) == 0x02`.
+
+The post-battle policy requires `0x02` to be set and `0x08` to be clear. A completed record with flags `0x1E` does not satisfy it. Both paths require a progress record matching a valid current Fate ID.
+
+The hook changes condition return values. Canceling, reopening and confirming the dialog, ending the dialogue, and completing the episode use the existing game flow. The mod does not directly write completion flags or call reward functions.
+
+## Build checks and callback lifetime
+
+**Implementation policy:** The mod checks the executable SHA-256 and module bounds, then compares the evaluator's first seven bytes with `56 57 53 48 83 EC 30`. It does not install the hook when a check fails or the hook controller is unavailable.
+
+Suspending the mod disables condition-result changes. It does not imply that an existing prompt is rebuilt. Complete module unloading during gameplay is unsupported so that the managed callback and trampoline remain alive.
+
+## Structures affected by game updates
+
+The executable identity, evaluator and normalization instructions and locations, condition vtable and fields, identifier-to-branch mappings, manager and record layouts, playback phases, and flag meanings are build-dependent. These relationships require renewed analysis after an update; a short matching code prefix alone cannot establish unchanged semantics.
