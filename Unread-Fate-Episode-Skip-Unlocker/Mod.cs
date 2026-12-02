@@ -55,7 +55,7 @@ public sealed unsafe class Mod : IMod
             _hook = hooks.CreateHook<Evaluator>(Evaluate, address.ToInt64());
             _hook.Activate();
             _enabled = true;
-            Log("적용됨: 첫 시청 Skip 표시 및 확인창의 두 조건만 허용합니다.");
+            Log("적용됨: 미감상 대사와 미완료 전투 후 대사의 Skip 조건을 허용합니다.");
         }
         catch (Exception error)
         {
@@ -71,10 +71,16 @@ public sealed unsafe class Mod : IMod
         uint id = *(uint*)(self + 8);
         if (!FateSkipPolicy.IsTarget(id)) return original;
         uint state = *(uint*)(self + 0x40); byte invert = *(byte*)(self + 0x30);
-        if (state != 0 || invert != 0) return original;
-        if (!NativeState.TryGetUnreadFate(*(nint*)_managerPointer, out uint fateId, out byte flags)) return original;
-        if (!FateSkipPolicy.ShouldOverride(_enabled, original, id, state, invert, fateId, flags)) return original;
-        int mask = id == 0x4EA41E80 ? 1 : 2;
+        nint manager = *(nint*)_managerPointer;
+        if (!NativeState.TryGetFateState(manager, out uint fateId, out byte flags, out uint playResult) ||
+            *(nint*)_managerPointer != manager) return original;
+        if (!FateSkipPolicy.ShouldOverride(_enabled, original, id, state, invert, fateId, flags, playResult)) return original;
+        int mask = id switch
+        {
+            0x4EA41E80 => 1, 0x635542C2 => 2, 0x241B3591 => 4,
+            0x6A6E5D87 => 8, 0x3F680589 => 16, 0x37DA5A3E => 32,
+            _ => 0
+        };
         if ((Interlocked.Or(ref _reported, mask) & mask) == 0)
             Log($"조건 0x{id:X8} 허용, 에피소드 0x{fateId:X8}, 플래그 0x{flags:X2} 유지.");
         return 2;
